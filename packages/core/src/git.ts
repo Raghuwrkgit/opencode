@@ -444,6 +444,12 @@ const layer = Layer.effect(
      * place, so processes racing to create the same store never observe or write a
      * half-initialized one; the loser discards its copy and adopts the winner's.
      */
+    const objectFormat = (repository: Repository) =>
+      repositoryOperation("create", repository, ["rev-parse", "--show-object-format"]).pipe(
+        Effect.map((result) => result.text.trim() || undefined),
+        Effect.catch(() => Effect.succeed(undefined)),
+      )
+
     const create = Effect.fn("Git.repo.create")(function* (input: {
       worktree: AbsolutePath
       gitDirectory: AbsolutePath
@@ -454,13 +460,31 @@ const layer = Layer.effect(
         gitDirectory: input.gitDirectory,
         commonDirectory: input.gitDirectory,
       })
+      const format = input.seed ? yield* objectFormat(input.seed) : undefined
       if (yield* fs.existsSafe(path.join(input.gitDirectory, "HEAD"))) {
-        yield* initRepository({ ...input, directory: input.gitDirectory })
-        return repository
+        const existing = format ? yield* objectFormat(repository) : undefined
+        if (!format || !existing || existing === format) {
+          yield* initRepository({ ...input, directory: input.gitDirectory, objectFormat: format })
+          return repository
+        }
+        // Snapshot stores created before SHA-256 support were always SHA-1 and cannot share a SHA-256 seed's objects.
+        // Move the stale store aside before renaming the replacement into place to avoid Windows pending-delete EPERM.
+        const stale = AbsolutePath.make(`${input.gitDirectory}.stale-${uniqueSuffix()}`)
+        yield* fs.rename(input.gitDirectory, stale).pipe(
+          Effect.mapError((cause) =>
+            new OperationError({
+              operation: "create",
+              directory: input.gitDirectory,
+              message: "Failed to replace mismatched Git storage",
+              cause,
+            }),
+          ),
+        )
+        yield* fs.remove(stale, { recursive: true, force: true }).pipe(Effect.ignore)
       }
       const temporaryDirectory = AbsolutePath.make(`${input.gitDirectory}.init-${uniqueSuffix()}`)
       yield* Effect.gen(function* () {
-        yield* initRepository({ ...input, directory: temporaryDirectory })
+        yield* initRepository({ ...input, directory: temporaryDirectory, objectFormat: format })
         const renamed = yield* fs.rename(temporaryDirectory, input.gitDirectory).pipe(Effect.exit)
         if (Exit.isSuccess(renamed) || (yield* fs.existsSafe(path.join(input.gitDirectory, "HEAD")))) return
         return yield* new OperationError({
@@ -478,6 +502,7 @@ const layer = Layer.effect(
       gitDirectory: AbsolutePath
       directory: AbsolutePath
       seed?: Repository
+      objectFormat?: string
     }) {
       const operationError = (message: string) => (cause: unknown) =>
         new OperationError({ operation: "create", directory: input.gitDirectory, message, cause })
@@ -485,7 +510,7 @@ const layer = Layer.effect(
       yield* repositoryOperation(
         "create",
         new Repository({ worktree: input.worktree, gitDirectory: input.directory, commonDirectory: input.directory }),
-        ["init"],
+        input.objectFormat ? ["init", `--object-format=${input.objectFormat}`] : ["init"],
       )
       yield* Effect.gen(function* () {
         yield* fs.writeFileString(path.join(input.directory, snapshotConfigFile), snapshotConfig)

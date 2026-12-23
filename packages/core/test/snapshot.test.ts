@@ -528,6 +528,73 @@ describe.concurrent("Snapshot", () => {
       }),
     ),
   )
+
+  testEffect(Layer.empty).live("captures and restores snapshots in a SHA-256 Git repository", () =>
+    withTempDir((tmp) =>
+      Effect.gen(function* () {
+        const project = path.join(tmp.path, "project")
+        yield* Effect.promise(async () => {
+          await fs.mkdir(project)
+          await fs.writeFile(path.join(project, "tracked.txt"), "before\n")
+          await initGit(project, true, "sha256")
+          await $`git repack -a -d --write-midx`.cwd(project).quiet()
+        })
+
+        yield* Effect.gen(function* () {
+          const snapshot = yield* Snapshot.Service
+          const before = yield* snapshot.capture()
+          expect(before).toBeDefined()
+          expect(before).toHaveLength(64)
+
+          yield* Effect.promise(() => fs.writeFile(path.join(project, "tracked.txt"), "after\n"))
+          const after = yield* snapshot.capture()
+          expect(after).toBeDefined()
+          expect(after).not.toBe(before)
+
+          yield* snapshot.restore({ files: new Map([[RelativePath.make("tracked.txt"), before!]]) })
+          expect(yield* read(path.join(project, "tracked.txt"))).toBe("before\n")
+        }).pipe(Effect.provide(snapshotLayer(tmp.path, project)))
+
+        const store = yield* snapshotDirectory(tmp.path)
+        const format = yield* Effect.promise(() => $`git --git-dir ${store} rev-parse --show-object-format`.text())
+        expect(format.trim()).toBe("sha256")
+      }),
+    ),
+  )
+
+  testEffect(Layer.empty).live("replaces a mismatched SHA-1 snapshot store for a SHA-256 Git repository", () =>
+    withTempDir((tmp) =>
+      Effect.gen(function* () {
+        const project = path.join(tmp.path, "project")
+        yield* Effect.promise(async () => {
+          await fs.mkdir(project)
+          await fs.writeFile(path.join(project, "tracked.txt"), "initial\n")
+          await initGit(project, true, "sha256")
+          await $`git repack -a -d --write-midx`.cwd(project).quiet()
+        })
+
+        const git = yield* Git.Service.pipe(Effect.provide(AppNodeBuilder.build(Git.node)))
+        const storeDir = AbsolutePath.make(path.join(tmp.path, "store"))
+        yield* Effect.promise(async () => {
+          await fs.mkdir(storeDir, { recursive: true })
+          await $`git --git-dir ${storeDir} init`.quiet()
+        })
+
+        const seed = yield* git.repo.discover(AbsolutePath.make(project))
+        expect(seed).toBeDefined()
+        const store = yield* git.repo.create({
+          worktree: AbsolutePath.make(project),
+          gitDirectory: storeDir,
+          seed: seed!,
+        })
+        const format = yield* Effect.promise(() => $`git --git-dir ${storeDir} rev-parse --show-object-format`.text())
+        expect(format.trim()).toBe("sha256")
+
+        const captured = yield* git.tree.capture({ repository: store, scopes: [] })
+        expect(captured).toHaveLength(64)
+      }),
+    ),
+  )
 })
 
 function snapshotLayer(data: string, directory: string) {
@@ -558,8 +625,9 @@ function read(file: string) {
   return Effect.promise(() => fs.readFile(file, "utf8")).pipe(Effect.map((content) => content.replaceAll("\r\n", "\n")))
 }
 
-async function initGit(directory: string, commit = false) {
-  await $`git init`.cwd(directory).quiet()
+async function initGit(directory: string, commit = false, objectFormat?: "sha1" | "sha256") {
+  if (objectFormat) await $`git init --object-format=${objectFormat}`.cwd(directory).quiet()
+  if (!objectFormat) await $`git init`.cwd(directory).quiet()
   await $`git -c core.fsmonitor=false add .`.cwd(directory).quiet()
   if (!commit) return
   await $`git -c user.email=test@opencode.test -c user.name=Test commit --no-gpg-sign -m initial`.cwd(directory).quiet()
