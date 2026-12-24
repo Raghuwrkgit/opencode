@@ -54,7 +54,7 @@ Each rule requires three string fields:
 | `deny`  | Block the operation                 |
 | `ask`   | Wait for a decision from the client |
 
-If no rule matches, OpenCode uses `ask`.
+Every agent's base policy starts with a universal allow rule (`{ "action": "*", "resource": "*", "effect": "allow" }`), so actions not covered by a later rule are allowed by default. To prompt instead, add an explicit `ask` rule such as `{ "action": "shell", "resource": "*", "effect": "ask" }`.
 
 ## Matching
 
