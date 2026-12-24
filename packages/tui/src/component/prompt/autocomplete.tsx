@@ -69,7 +69,7 @@ export type AutocompleteOption = {
   path?: string
   absolute?: string
   destructive?: { id: string; confirm: string; run: () => void }
-  kind?: "skill" | "agent" | "reference"
+  kind?: "skill" | "agent" | "reference" | "session"
   queueable?: boolean
 }
 
@@ -606,6 +606,31 @@ export function Autocomplete(props: {
       ),
   )
 
+  function insertSession(sessionID: string) {
+    const input = props.input()
+    const currentCursorOffset = input.cursorOffset
+    const needsSpace = input.getTextRange(currentCursorOffset, currentCursorOffset + 1) !== " "
+    const append = `@session:${sessionID}${needsSpace ? " " : ""}`
+    deleteCells(input, store.index, currentCursorOffset)
+    input.insertText(append)
+  }
+
+  const sessionOptions = createMemo(() =>
+    (data.session.list() ?? [])
+      .filter((session) => session.id !== props.sessionID && session.time.archived === undefined)
+      .toSorted((first, second) => second.time.updated - first.time.updated)
+      .map(
+        (session): AutocompleteOption => ({
+          display: "@" + (session.title || session.id),
+          value: "@" + (session.title || session.id),
+          aliases: [session.id],
+          description: session.title ? ` ${session.id}` : undefined,
+          kind: "session",
+          onSelect: () => insertSession(session.id),
+        }),
+      ),
+  )
+
   function insertSlash(name: string) {
     const newText = `/${name} `
     const cursor = props.input().logicalCursor
@@ -692,7 +717,7 @@ export function Autocomplete(props: {
     const fileOptions: AutocompleteOption[] = store.visible === "reference" ? fileSearchOptions : []
     const nonFileOptions: AutocompleteOption[] =
       store.visible === "reference"
-        ? [...skillOptions(), ...referenceAliasesValue, ...agentsValue]
+        ? [...skillOptions(), ...referenceAliasesValue, ...agentsValue, ...sessionOptions()]
         : store.index === 0
           ? [...commandsValue]
           : []
@@ -999,7 +1024,7 @@ export function Autocomplete(props: {
     }
     if (files.loading) return "Searching…"
     if (fileSearch.failed) return "Could not search files. Keep typing to try again."
-    return "No matching files, agents, or references"
+    return "No matching files, agents, sessions, or references"
   })
   const emptyError = createMemo(() => store.visible === "reference" && !files.loading && visibleFiles().failed)
   // The scrollbox paints this under the classic design; new designs paint it per row.
@@ -1008,6 +1033,7 @@ export function Autocomplete(props: {
     skill: "skill",
     agent: "agent",
     reference: "reference",
+    session: "session",
   }
 
   return (

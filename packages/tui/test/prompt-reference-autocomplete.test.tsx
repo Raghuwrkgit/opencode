@@ -15,6 +15,30 @@ const session = {
   time: { created: 0, updated: 0 },
 }
 
+const otherSession = {
+  id: "ses_other_console",
+  title: "OPENCODE Console",
+  projectID: "proj_test",
+  agent: "build",
+  model: { providerID: "demo", id: "model" },
+  location: { directory },
+  cost: 0,
+  tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+  time: { created: 10, updated: 20 },
+}
+
+const archivedSession = {
+  id: "ses_archived_old",
+  title: "Archived Session",
+  projectID: "proj_test",
+  agent: "build",
+  model: { providerID: "demo", id: "model" },
+  location: { directory },
+  cost: 0,
+  tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+  time: { created: 5, updated: 5, archived: 15 },
+}
+
 beforeEach(() => {
   takeDraft(undefined)
   takeDraft(session.id)
@@ -53,7 +77,7 @@ async function mount(options?: {
     config: { animations: false, tabs: { mode: "off" } },
     args: { sessionID: session.id },
     fetch: async (url, request) => {
-      if (url.pathname === "/api/session") return json({ data: [session], cursor: {} })
+      if (url.pathname === "/api/session") return json({ data: [session, otherSession, archivedSession], cursor: {} })
       if (url.pathname === `/api/session/${session.id}`) return json({ data: session })
       if (url.pathname === `/api/session/${session.id}/message`) return json({ data: [], cursor: {} })
       if (url.pathname === `/api/session/${session.id}/inbox`) return json({ data: [] })
@@ -347,4 +371,18 @@ test("respects hidden references, alias boundaries, error isolation, loading iso
   await late.waitFor(() => late.calls.some((call) => call.path === "/api/fs/find" && call.query === "home/"))
   delay.resolve()
   await late.waitForFrame((frame) => frame.includes("home/README.md"))
+})
+
+test("lists non-archived other sessions on @ and inserts @session:<id> on selection", async () => {
+  await using setup = await mount()
+  await setup.mockInput.typeText("@")
+  await setup.waitForFrame((frame) => frame.includes("@OPENCODE Console"))
+  const frame = setup.captureCharFrame()
+  expect(frame).not.toContain("@Reference completion")
+  expect(frame).not.toContain("@Archived Session")
+
+  await setup.mockInput.typeText("console")
+  await setup.waitForFrame((frame) => frame.includes("@OPENCODE Console"))
+  setup.mockInput.pressEnter()
+  await setup.waitFor(() => setup.renderer.currentFocusedEditor?.plainText === `@session:${otherSession.id} `)
 })
